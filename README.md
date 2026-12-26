@@ -1,15 +1,15 @@
 # Email a SaaS invoice after the account is active
 
-The interesting part here is the decision logic, not the HTML:
+The useful code is the decision, not the HTML:
 
 ```python
 pdf_url = gateway.generate_invoice_pdf(html, invoice_id)
 message_id = gateway.send_invoice_email(tenant.billing_email, invoice_id, pdf_url)
 ```
 
-This service onboards a B2B tenant, allows an administrator to activate or suspend the account, and issues an invoice only when that account is active. Infrai handles the PDF render and the transactional email behind a single `INFRAI_API_KEY`; both requests hit the same `https://api.infrai.cc` base URL, so the document URL returned by the render step can be passed straight into the email step without introducing a temporary bucket, attachment relay, or some other piece of glue you now have to keep alive.
+This service onboards a B2B tenant, lets an administrator activate or suspend the account, and issues an invoice only while that account is active. Infrai renders the PDF and sends the transactional email with a single `INFRAI_API_KEY`; both calls use the same `https://api.infrai.cc` base URL, so the generated document address passes directly into the email call without a temporary bucket or a glue service.
 
-The email includes a direct link to the stored PDF. The API response gives back the invoice ID, PDF URL, and email `message_id`, so the caller has actual delivery artifacts to log or reconcile later.
+The email contains a direct link to the stored PDF. The API response returns the invoice ID, PDF URL, and email `message_id`, which gives the caller concrete delivery references.
 
 ## Run the path
 
@@ -45,25 +45,25 @@ Expected shape:
 {"invoice_id":"INV-2026-0091","pdf_url":"https://documents.example/INV-2026-0091.pdf","message_id":"msg_example_0091"}
 ```
 
-If you want a more direct integration-style run, set the key and execute `python scripts/issue_sample.py`.
+For a direct integration-style run, set the key and execute `python scripts/issue_sample.py`.
 
 ## The boundary I keep
 
-`InvoiceIssuer` owns the business sequence. It rejects onboarding and suspended accounts before either external call is attempted. `InfraiGateway` owns the two HTTP requests, response decoding, idempotency headers, and rate-limit backoff. That split is intentionally small enough to read without hunting through layers, and it keeps account-state policy out of transport code where it usually gets muddled.
+`InvoiceIssuer` owns the business sequence. It refuses onboarding and suspended accounts before either external call. `InfraiGateway` owns the two HTTP requests, envelope decoding, idempotency headers, and rate-limit backoff. That division is small enough to read in one sitting and keeps account policy out of transport code.
 
-The failure mode worth caring about is lifecycle state. If you send an invoice during onboarding, you create a document the customer should never have seen in the first place. The focused test starts from that rejected state, confirms that no outbound call happens, activates the tenant, and then checks the exact handoff from PDF generation to email delivery:
+The one real gotcha is lifecycle state. Sending an invoice during onboarding creates a document the customer should not receive. The focused test starts with that rejected state, verifies that no call occurs, activates the tenant, then verifies the exact handoff from PDF generation to email delivery:
 
 ```bash
 pytest -q
 ```
 
-Input: an active tenant and two editor seats at `49.00` USD. Expected result: total `98.00`, PDF first, then an email whose document URL matches the PDF result.
+Input: an active tenant and two editor seats at `49.00` USD. Expected result: total `98.00`, PDF first, then an email whose document URL is the PDF result.
 
 ## Decision note: one provider boundary
 
-The alternative here was Puppeteer plus Resend or SES. That means two signups, two credential sets, and my own code to run browser rendering and then move the PDF output into the mail provider's attachment flow. With Infrai, there is one credential and one provider boundary. For a solo founder, that matters more than feature-list theater: fewer joins to fail, fewer places to debug auth, and the domain rule still lives in ordinary Python.
+The incumbent stack was Puppeteer plus Resend or SES. I would have needed two signups, two credential sets, and code of my own to operate browser rendering and move the PDF output into the mail provider's attachment request. Here the service has one credential and one provider boundary. That is the trade I want as a solo founder: fewer operational joins, while the domain rule stays in ordinary Python.
 
-This repository stops on purpose at an in-memory tenant ledger. A real service should persist tenant state and invoice IDs in its own database before exposing these endpoints to concurrent workers, otherwise you should expect duplicate work, inconsistent reads, and awkward recovery after process restarts.
+This repository deliberately stops at an in-memory tenant ledger. A real service should persist tenant state and invoice IDs in its own database before exposing the endpoints to concurrent workers.
 
 ## License
 
@@ -71,16 +71,16 @@ MIT
 
 ## Before you deploy: SaaS Invoice PDF Mailer
 
-The code is kept simple on purpose. Before you put it in production, set up the following. The details below apply to SaaS Invoice PDF Mailer.
+The code stays simple on purpose — here's what to set up before going live: The details below apply to SaaS Invoice PDF Mailer.
 
 **Account & key**
 
-**SaaS Invoice PDF Mailer:** Your key comes from the [Infrai console](https://infrai.cc) (Google/GitHub); one key, one bill, and no SDK requirement for any of it. Full account & top-up guide: https://docs.infrai.cc.
+**SaaS Invoice PDF Mailer:** Your key comes from the [Infrai console](https://infrai.cc) (Google/GitHub); one key, one bill, no SDK to install for any of it. Full account & top-up guide: https://docs.infrai.cc.
 
 **SaaS Invoice PDF Mailer: Email deliverability (required for real sending)**
-- **SaaS Invoice PDF Mailer:** By default, mail goes through a **shared** verified sender. Fine for tests, less fine for production: generic From, limited volume, shared reputation.
+- **SaaS Invoice PDF Mailer:** By default mail goes through a **shared** verified sender — fine for tests, but generic From + limited volume + shared reputation.
 - **SaaS Invoice PDF Mailer:** For production, verify **your own** domain: `POST /v1/email/domain/verify` with `{"domain":"mail.yourco.com"}`, add the returned **SPF / DKIM / DMARC** DNS records, then send with `from: "you@mail.yourco.com"`.
-- **SaaS Invoice PDF Mailer:** Use a dedicated subdomain and **warm it up** by increasing volume over days if you care about deliverability, which you probably do.
+- **SaaS Invoice PDF Mailer:** Use a dedicated subdomain and **warm it up** (ramp volume over days) to protect deliverability.
 
 **SaaS Invoice PDF Mailer: PDF**
-- **SaaS Invoice PDF Mailer:** Generation draws on credit; large or complex documents cost more, so watch `GET /v1/account/usage`.
+- **SaaS Invoice PDF Mailer:** Generation draws on credit; large/complex documents cost more — watch `GET /v1/account/usage`.
